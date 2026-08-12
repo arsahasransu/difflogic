@@ -9,6 +9,7 @@ import json
 import os
 from typing import List, Dict, Any, Optional
 import torch
+import math
 import numpy as np
 
 # 16 binary operations indexed 0-15 (same order as difflogic/functional.py)
@@ -59,6 +60,7 @@ class LogicNetExporter:
         self.model = model
         self.layers: List[Dict[str, Any]] = []
         self.meta: Dict[str, Any] = {}
+        print("Parsing model")
         self._parse_model()
 
     # ------------------------------------------------------------------
@@ -97,11 +99,14 @@ class LogicNetExporter:
     def _extract_logic_layer(layer) -> Dict[str, Any]:
         """Extract the eval-mode configuration from a single LogicLayer."""
         gate_ops = layer.weights.argmax(dim=-1).cpu().numpy().astype(np.int32).tolist()
+        indices_a = layer.indices[0].cpu().numpy().astype(np.int32).tolist()
+        indices_b = layer.indices[1].cpu().numpy().astype(np.int32).tolist()
+
         return {
             "in_dim": int(layer.in_dim),
             "out_dim": int(layer.out_dim),
-            "indices_a": layer.indices[0].cpu().numpy().astype(np.int32).tolist(),
-            "indices_b": layer.indices[1].cpu().numpy().astype(np.int32).tolist(),
+            "indices_a": indices_a,
+            "indices_b": indices_b,
             "gate_ops": gate_ops,
             "gate_ops_named": [ALL_OPERATIONS[g] for g in gate_ops],
         }
@@ -118,136 +123,131 @@ class LogicNetExporter:
     # Public API -- dicts
     # ------------------------------------------------------------------
 
-    # def to_dict(self) -> Dict[str, Any]:
-    #     """Return the full model configuration as a nested dict."""
-    #     return {
-    #         "meta": self.meta,
-    #         "layers": self.layers,
-    #     }
+    def to_dict(self) -> Dict[str, Any]:
+        """Return the full model configuration as a nested dict."""
+        return {
+            "meta": self.meta,
+            "layers": self.layers,
+        }
 
-    # def to_flat_arrays(self) -> Dict[str, Any]:
-    #     """
-    #     Flatten all layer data into single contiguous numpy arrays.
+    def to_flat_arrays(self) -> Dict[str, Any]:
+        """
+        Flatten all layer data into single contiguous numpy arrays.
 
-    #     Useful for firmware embedding where you want one big array per
-    #     field rather than per-layer dicts.
+        Useful for firmware embedding where you want one big array per
+        field rather than per-layer dicts.
 
-    #     Returns:
-    #         {
-    #             "meta": ...,
-    #             "all_indices_a": np.array,
-    #             "all_indices_b": np.array,
-    #             "all_gate_ops": np.array,
-    #             "layer_boundaries": np.array  (cumulative out_dim),
-    #             "in_dims": np.array,
-    #             "out_dims": np.array,
-    #             "groupsum": {"k": ..., "tau": ...},
-    #         }
-    #     """
-    #     logic_layers = [l for l in self.layers if l["type"] == "LogicLayer"]
-    #     gs_layers = [l for l in self.layers if l["type"] == "GroupSum"]
+        Returns:
+            {
+                "meta": ...,
+                "all_indices_a": np.array,
+                "all_indices_b": np.array,
+                "all_gate_ops": np.array,
+                "layer_boundaries": np.array  (cumulative out_dim),
+                "in_dims": np.array,
+                "out_dims": np.array,
+                "groupsum": {"k": ..., "tau": ...},
+            }
+        """
+        logic_layers = [l for l in self.layers if l["type"] == "LogicLayer"]
+        gs_layers = [l for l in self.layers if l["type"] == "GroupSum"]
 
-    #     all_a: List[int] = []
-    #     all_b: List[int] = []
-    #     all_ops: List[int] = []
-    #     in_dims: List[int] = []
-    #     out_dims: List[int] = []
-    #     layer_boundaries: List[int] = []
-    #     running = 0
+        all_a: List[int] = []
+        all_b: List[int] = []
+        all_ops: List[int] = []
+        in_dims: List[int] = []
+        out_dims: List[int] = []
+        layer_boundaries: List[int] = []
+        running = 0
 
-    #     for layer in logic_layers:
-    #         cfg = layer["config"]
-    #         in_dims.append(cfg["in_dim"])
-    #         out_dims.append(cfg["out_dim"])
-    #         all_a.extend(cfg["indices_a"])
-    #         all_b.extend(cfg["indices_b"])
-    #         all_ops.extend(cfg["gate_ops"])
-    #         running += cfg["out_dim"]
-    #         layer_boundaries.append(running)
+        for layer in logic_layers:
+            cfg = layer["config"]
+            in_dims.append(cfg["in_dim"])
+            out_dims.append(cfg["out_dim"])
+            all_a.extend(cfg["indices_a"])
+            all_b.extend(cfg["indices_b"])
+            all_ops.extend(cfg["gate_ops"])
+            running += cfg["out_dim"]
+            layer_boundaries.append(running)
 
-    #     groupsum_cfg = gs_layers[-1]["config"] if gs_layers else {"k": None, "tau": None}
+        groupsum_cfg = gs_layers[-1]["config"] if gs_layers else {"k": None, "tau": None}
 
-    #     return {
-    #         "meta": self.meta,
-    #         "all_indices_a": np.array(all_a, dtype=np.int32),
-    #         "all_indices_b": np.array(all_b, dtype=np.int32),
-    #         "all_gate_ops": np.array(all_ops, dtype=np.int32),
-    #         "layer_boundaries": np.array(layer_boundaries, dtype=np.int32),
-    #         "in_dims": np.array(in_dims, dtype=np.int32),
-    #         "out_dims": np.array(out_dims, dtype=np.int32),
-    #         "groupsum": groupsum_cfg,
-    #     }
-
-    # ------------------------------------------------------------------
-    # Public API -- layer-level numpy
-    # ------------------------------------------------------------------
-
-    # def get_layer_arrays(self, layer_index: int = 0) -> Dict[str, np.ndarray]:
-    #     """
-    #     Return one LogicLayer's configuration as numpy arrays.
-
-    #     :param layer_index: Index among the LogicLayers only (0-based).
-    #     """
-    #     logic_layers = [l for l in self.layers if l["type"] == "LogicLayer"]
-    #     if layer_index >= len(logic_layers):
-    #         raise IndexError(
-    #             f"layer_index {layer_index} out of range; "
-    #             f"model has {len(logic_layers)} LogicLayers."
-    #         )
-    #     cfg = logic_layers[layer_index]["config"]
-    #     return {
-    #         "in_dim": cfg["in_dim"],
-    #         "out_dim": cfg["out_dim"],
-    #         "indices_a": np.array(cfg["indices_a"], dtype=np.int32),
-    #         "indices_b": np.array(cfg["indices_b"], dtype=np.int32),
-    #         "gate_ops": np.array(cfg["gate_ops"], dtype=np.int32),
-    #     }
-
-    # def get_all_layer_arrays(self) -> List[Dict[str, np.ndarray]]:
-    #     """Return every LogicLayer's config as numpy arrays."""
-    #     return [
-    #         self.get_layer_arrays(i)
-    #         for i in range(len([l for l in self.layers if l["type"] == "LogicLayer"]))
-    #     ]
+        return {
+            "meta": self.meta,
+            "all_indices_a": np.array(all_a, dtype=np.int32),
+            "all_indices_b": np.array(all_b, dtype=np.int32),
+            "all_gate_ops": np.array(all_ops, dtype=np.int32),
+            "layer_boundaries": np.array(layer_boundaries, dtype=np.int32),
+            "in_dims": np.array(in_dims, dtype=np.int32),
+            "out_dims": np.array(out_dims, dtype=np.int32),
+            "groupsum": groupsum_cfg,
+        }
 
     # ------------------------------------------------------------------
     # File exports
     # ------------------------------------------------------------------
 
-    # def to_json(self, path: str, indent: int = 2) -> str:
-    #     """
-    #     Write full per-layer configuration to a JSON file.
+    def to_json(self, path: str, indent: int = 2) -> str:
+        """
+        Write full per-layer configuration to a JSON file.
 
-    #     :return: The JSON string that was written.
-    #     """
-    #     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    #     json_str = json.dumps(self.to_dict(), indent=indent)
-    #     with open(path, "w") as f:
-    #         f.write(json_str)
-    #     return json_str
+        :return: The JSON string that was written.
+        """
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        json_str = json.dumps(self.to_dict(), indent=indent)
+        with open(path, "w") as f:
+            f.write(json_str)
+        return json_str
 
-    # def to_flat_json(self, path: str, indent: int = 2) -> str:
-    #     """
-    #     Write flat arrays (integer lists) to a JSON file.
+    def to_flat_json(self, path: str, indent: int = 2) -> str:
+        """
+        Write flat arrays (integer lists) to a JSON file.
 
-    #     :return: The JSON string that was written.
-    #     """
-    #     flat = self.to_flat_arrays()
-    #     serializable = {
-    #         "meta": flat["meta"],
-    #         "all_indices_a": flat["all_indices_a"].tolist(),
-    #         "all_indices_b": flat["all_indices_b"].tolist(),
-    #         "all_gate_ops": flat["all_gate_ops"].tolist(),
-    #         "layer_boundaries": flat["layer_boundaries"].tolist(),
-    #         "in_dims": flat["in_dims"].tolist(),
-    #         "out_dims": flat["out_dims"].tolist(),
-    #         "groupsum": flat["groupsum"],
-    #     }
-    #     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    #     json_str = json.dumps(serializable, indent=indent)
-    #     with open(path, "w") as f:
-    #         f.write(json_str)
-    #     return json_str
+        :return: The JSON string that was written.
+        """
+        flat = self.to_flat_arrays()
+        serializable = {
+            "meta": flat["meta"],
+            "all_indices_a": flat["all_indices_a"].tolist(),
+            "all_indices_b": flat["all_indices_b"].tolist(),
+            "all_gate_ops": flat["all_gate_ops"].tolist(),
+            "layer_boundaries": flat["layer_boundaries"].tolist(),
+            "in_dims": flat["in_dims"].tolist(),
+            "out_dims": flat["out_dims"].tolist(),
+            "groupsum": flat["groupsum"],
+        }
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        json_str = json.dumps(serializable, indent=indent)
+        with open(path, "w") as f:
+            f.write(json_str)
+        return json_str
+
+    def _sort_by_indices(self, a, b, gates):
+        """
+        Sort gate configurations lexicographically by input indices (a, b).
+
+        Combines indices into a single integer (a * multfactor + b) for efficient
+        numerical sorting, ensuring deterministic and ordered output across exports.
+        The multfactor is chosen as the smallest power of 2 greater than max(b),
+        guaranteeing that 'a' acts as the primary sort key and 'b' as the secondary.
+
+        :param a:       Array of first input indices
+        :param b:       Array of second input indices
+        :param gates:   Array of gate operations corresponding to each (a, b) pair
+        :returns:       Tuple of (a_sorted, b_sorted, gates_sorted) as numpy arrays
+        """
+        max_a = max(a)
+        max_b = max(b)
+        idxmax = max_a if max_a > max_b else max_b
+        multfactor = 2 ** math.ceil(math.log2(idxmax))
+        indices_product = [ae*multfactor+be for ae, be in zip(a, b)]
+
+        sorted_idx = np.argsort(np.array(indices_product))
+        a_sorted = np.array(a)[sorted_idx]
+        b_sorted = np.array(b)[sorted_idx]
+        gateops_sorted = np.array(gates)[sorted_idx]
+
+        return a_sorted, b_sorted, gateops_sorted
 
     def to_node_text(self) -> str:
         """
@@ -271,13 +271,9 @@ class LogicNetExporter:
             indices_b = cfg["indices_b"]
             gate_ops = cfg["gate_ops"]
 
-            # sorted_idx = np.argsort(np.array(indices_a))
-            # a_sorted = np.array(indices_a)[sorted_idx]
-            # b_sorted = np.array(indices_b)[sorted_idx]
-            # gateops_sorted = np.array(gate_ops)[sorted_idx]
+            a_sorted, b_sorted, gateops_sorted = self._sort_by_indices(indices_a, indices_b, gate_ops)
 
-            for a, b, op in zip(indices_a, indices_b, gate_ops):
-            # for a, b, op in zip(a_sorted, b_sorted, gateops_sorted):
+            for a, b, op in zip(a_sorted, b_sorted, gateops_sorted):
                 lines.append(f"{a}\t{b}\t{op}")
 
         return "\n".join(lines)
@@ -294,7 +290,7 @@ class LogicNetExporter:
             f.write(text)
         return text
 
-    def to_binary32_text(self) -> str:
+    def to_binary32_text(self, *, split_by_layers=True) -> str:
         """
         Return a line-oriented text representation where each line is a 32-bit
         binary string encoding one logic gate:
@@ -303,13 +299,13 @@ class LogicNetExporter:
             bits 17-04  (14 bits) : indices_b
             bits 03-00  ( 4 bits) : gate_op  (0-15)
 
-        Layers are separated by a line containing `--------`.
+        Layers are separated by a line containing `--------` as default.
         """
         lines: List[str] = []
         logic_layers = [l for l in self.layers if l["type"] == "LogicLayer"]
 
         for layer_idx, layer in enumerate(logic_layers):
-            if layer_idx > 0:
+            if layer_idx > 0 and split_by_layers:
                 lines.append("--------")
 
             cfg = layer["config"]
@@ -317,19 +313,21 @@ class LogicNetExporter:
             indices_b = cfg["indices_b"]
             gate_ops = cfg["gate_ops"]
 
-            for a, b, op in zip(indices_a, indices_b, gate_ops):
+            a_sorted, b_sorted, gateops_sorted = self._sort_by_indices(indices_a, indices_b, gate_ops)
+
+            for a, b, op in zip(a_sorted, b_sorted, gateops_sorted):
                 line = f"{a:014b}{b:014b}{op:04b}"
                 lines.append(line)
 
         return "\n".join(lines)
 
-    def to_binary32_text_file(self, path: str) -> str:
+    def to_binary32_text_file(self, path: str, *, split_by_layers=True) -> str:
         """
         Write the 32-bit binary node representation to a file.
 
         :return: The text string that was written.
         """
-        text = self.to_binary32_text()
+        text = self.to_binary32_text(split_by_layers=split_by_layers)
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with open(path, "w") as f:
             f.write(text)
@@ -339,37 +337,22 @@ class LogicNetExporter:
     # Loading
     # ------------------------------------------------------------------
 
-    # @staticmethod
-    # def from_json(path: str) -> "LogicNetExporter":
-    #     """
-    #     Load a previously exported model configuration from JSON.
+    @staticmethod
+    def from_json(path: str) -> "LogicNetExporter":
+        """
+        Load a previously exported model configuration from JSON.
 
-    #     Returns a LogicNetExporter with the loaded meta and layers
-    #     (not a live PyTorch model).
-    #     """
-    #     with open(path, "r") as f:
-    #         data = json.load(f)
+        Returns a LogicNetExporter with the loaded meta and layers
+        (not a live PyTorch model).
+        """
+        with open(path, "r") as f:
+            data = json.load(f)
 
-    #     exporter = LogicNetExporter.__new__(LogicNetExporter)
-    #     exporter.model = None
-    #     exporter.meta = data["meta"]
-    #     exporter.layers = data["layers"]
-    #     return exporter
-
-    # @staticmethod
-    # def from_npz(path: str) -> Dict[str, Any]:
-    #     """Load a .npz export and return the flat arrays as a dict."""
-    #     arrs = np.load(path)
-    #     return {
-    #         "meta": json.loads(arrs["meta"].tobytes().decode()),
-    #         "all_indices_a": arrs["all_indices_a"],
-    #         "all_indices_b": arrs["all_indices_b"],
-    #         "all_gate_ops": arrs["all_gate_ops"],
-    #         "layer_boundaries": arrs["layer_boundaries"],
-    #         "in_dims": arrs["in_dims"],
-    #         "out_dims": arrs["out_dims"],
-    #         "groupsum": {"k": int(arrs["groupsum_k"]), "tau": float(arrs["groupsum_tau"])},
-    #     }
+        exporter = LogicNetExporter.__new__(LogicNetExporter)
+        exporter.model = None
+        exporter.meta = data["meta"]
+        exporter.layers = data["layers"]
+        return exporter
 
     # ------------------------------------------------------------------
     # Pretty-print helpers
