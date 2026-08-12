@@ -51,23 +51,38 @@ class LogicLayer(torch.nn.Module):
 
         self.connections = connections
         assert self.connections in ['random', 'unique'], self.connections
-        self.indices = self.get_connections(self.connections, device)
+        indices_a, indices_b = self.get_connections(self.connections, device)
+
+        # Register indices as buffers so they persist through state_dict() / load_state_dict()
+        self.register_buffer('indices_a', indices_a)
+        self.register_buffer('indices_b', indices_b)
 
         if self.implementation == 'cuda':
             """
             Defining additional indices for improving the efficiency of the backward of the CUDA implementation.
             """
             given_x_indices_of_y = [[] for _ in range(in_dim)]
-            indices_0_np = self.indices[0].cpu().numpy()
-            indices_1_np = self.indices[1].cpu().numpy()
+            indices_0_np = indices_a.cpu().numpy()
+            indices_1_np = indices_b.cpu().numpy()
             for y in range(out_dim):
                 given_x_indices_of_y[indices_0_np[y]].append(y)
                 given_x_indices_of_y[indices_1_np[y]].append(y)
-            self.given_x_indices_of_y_start = torch.tensor(
-                np.array([0] + [len(g) for g in given_x_indices_of_y]).cumsum(), device=device, dtype=torch.int64)
-            self.given_x_indices_of_y = torch.tensor(
-                [item for sublist in given_x_indices_of_y for item in sublist], dtype=torch.int64, device=device)
 
+            self.register_buffer(
+                'given_x_indices_of_y_start',
+                torch.tensor(
+                    np.array([0] + [len(g) for g in given_x_indices_of_y]).cumsum(),
+                    dtype=torch.int64,
+                ),
+            )
+            self.register_buffer(
+                'given_x_indices_of_y',
+                torch.tensor(
+                    [item for sublist in given_x_indices_of_y for item in sublist],
+                    dtype=torch.int64,
+                ),
+            )
+    
         self.num_neurons = out_dim
         self.num_weights = out_dim
 
@@ -94,12 +109,12 @@ class LogicLayer(torch.nn.Module):
     def forward_python(self, x):
         assert x.shape[-1] == self.in_dim, (x[0].shape[-1], self.in_dim)
 
-        if self.indices[0].dtype == torch.int64 or self.indices[1].dtype == torch.int64:
-            print(self.indices[0].dtype, self.indices[1].dtype)
-            self.indices = self.indices[0].long(), self.indices[1].long()
-            print(self.indices[0].dtype, self.indices[1].dtype)
+        if self.indices_a.dtype == torch.int64 or self.indices_b.dtype == torch.int64:
+            print(self.indices_a.dtype, self.indices_b.dtype)
+            self.indices = self.indices_a.long(), self.indices_b.long()
+            print(self.indices_a.dtype, self.indices_b.dtype)
 
-        a, b = x[..., self.indices[0]], x[..., self.indices[1]]
+        a, b = x[..., self.indices_a], x[..., self.indices_b]
         if self.training:
             x = bin_op_s(a, b, torch.nn.functional.softmax(self.weights, dim=-1))
         else:
@@ -117,7 +132,7 @@ class LogicLayer(torch.nn.Module):
 
         assert x.shape[0] == self.in_dim, (x.shape, self.in_dim)
 
-        a, b = self.indices
+        a, b = self.indices_a, self.indices_b
 
         if self.training:
             w = torch.nn.functional.softmax(self.weights, dim=-1).to(x.dtype)
@@ -142,11 +157,16 @@ class LogicLayer(torch.nn.Module):
         assert isinstance(x, PackBitsTensor)
         assert x.t.shape[0] == self.in_dim, (x.t.shape, self.in_dim)
 
-        a, b = self.indices
+        a, b = self.indices_a, self.indices_b
         w = self.weights.argmax(-1).to(torch.uint8)
         x.t = difflogic_cuda.eval(x.t, a, b, w)
 
         return x
+
+    @property
+    def indices(self):
+        """Backward-compatible property for code that accesses layer.indices[0] / layer.indices[1]."""
+        return self.indices_a, self.indices_b
 
     def extra_repr(self):
         return '{}, {}, {}'.format(self.in_dim, self.out_dim, 'train' if self.training else 'eval')
