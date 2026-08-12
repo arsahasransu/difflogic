@@ -222,7 +222,7 @@ class LogicNetExporter:
             f.write(json_str)
         return json_str
 
-    def _sort_by_indices(self, a, b, gates):
+    def _sort_by_indices(self, a, b, gates) -> [np.array, np.array, np.array]:
         """
         Sort gate configurations lexicographically by input indices (a, b).
 
@@ -290,48 +290,48 @@ class LogicNetExporter:
             f.write(text)
         return text
 
-    def to_binary32_text(self, *, split_by_layers=True) -> str:
+    def to_binary32_text(self) -> List[str]:
         """
-        Return a line-oriented text representation where each line is a 32-bit
-        binary string encoding one logic gate:
+        Return a list of strings, one per LogicLayer.
 
-            bits 31-18  (14 bits) : indices_a
-            bits 17-04  (14 bits) : indices_b
-            bits 03-00  ( 4 bits) : gate_op  (0-15)
-
-        Layers are separated by a line containing `--------` as default.
+        Each string contains the 32-bit binary representation of the gates
+        in that layer, sorted by input indices.
         """
-        lines: List[str] = []
+        layers_text: List[str] = []
         logic_layers = [l for l in self.layers if l["type"] == "LogicLayer"]
 
-        for layer_idx, layer in enumerate(logic_layers):
-            if layer_idx > 0 and split_by_layers:
-                lines.append("--------")
-
+        for layer in logic_layers:
             cfg = layer["config"]
-            indices_a = cfg["indices_a"]
-            indices_b = cfg["indices_b"]
-            gate_ops = cfg["gate_ops"]
+            a_sorted, b_sorted, gateops_sorted = self._sort_by_indices(
+                cfg["indices_a"], cfg["indices_b"], cfg["gate_ops"]
+            )
 
-            a_sorted, b_sorted, gateops_sorted = self._sort_by_indices(indices_a, indices_b, gate_ops)
+            layer_lines = [
+                f"{a:014b}{b:014b}{op:04b}"
+                for a, b, op in zip(a_sorted, b_sorted, gateops_sorted)
+            ]
+            layers_text.append("\n".join(layer_lines))
 
-            for a, b, op in zip(a_sorted, b_sorted, gateops_sorted):
-                line = f"{a:014b}{b:014b}{op:04b}"
-                lines.append(line)
+        return layers_text
 
-        return "\n".join(lines)
-
-    def to_binary32_text_file(self, path: str, *, split_by_layers=True) -> str:
+    def to_binary32_text_file(self, directory: str) -> List[str]:
         """
-        Write the 32-bit binary node representation to a file.
+        Write one file per LogicLayer to the specified directory.
 
-        :return: The text string that was written.
+        :param directory: Path to the directory where layer files will be saved.
+        :return: List of paths to the created files.
         """
-        text = self.to_binary32_text(split_by_layers=split_by_layers)
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        with open(path, "w") as f:
-            f.write(text)
-        return text
+        os.makedirs(directory, exist_ok=True)
+        texts = self.to_binary32_text()
+
+        created_paths = []
+        for i, text in enumerate(texts):
+            file_path = os.path.join(directory, f"layer_{i}.txt")
+            with open(file_path, "w") as f:
+                f.write(text)
+            created_paths.append(file_path)
+
+        return created_paths
 
     # ------------------------------------------------------------------
     # Loading
