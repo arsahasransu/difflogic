@@ -73,7 +73,7 @@ def bin_op_s(a, b, i_s):
 ########################################################################################################################
 
 
-def get_unique_connections(in_dim, out_dim, device='cuda'):
+def get_unique_connections(in_dim, out_dim, device='cuda', randomise_node_sequence=False):
     assert out_dim * 2 >= in_dim, 'The number of neurons ({}) must not be smaller than half of the number of inputs ' \
                                   '({}) because otherwise not all inputs could be used or considered.'.format(
         out_dim, in_dim
@@ -113,10 +113,14 @@ def get_unique_connections(in_dim, out_dim, device='cuda'):
     else:
         assert False, (a.shape[-1], offset, out_dim)
 
-    perm = torch.randperm(out_dim)
+    if randomise_node_sequence:
+        perm = torch.randperm(out_dim)
 
-    a = a[:, perm].squeeze(0)
-    b = b[:, perm].squeeze(0)
+        a = a[:, perm].squeeze(0)
+        b = b[:, perm].squeeze(0)
+    else:
+        a = a.squeeze(0)
+        b = b.squeeze(0)
 
     a, b = a.to(torch.int64), b.to(torch.int64)
     a, b = a.to(device), b.to(device)

@@ -50,7 +50,7 @@ class LogicLayer(torch.nn.Module):
         assert self.implementation in ['cuda', 'python'], self.implementation
 
         self.connections = connections
-        assert self.connections in ['random', 'unique'], self.connections
+        assert self.connections in ['random', 'unique-random', 'unique-serial'], self.connections
         indices_a, indices_b = self.get_connections(self.connections, device)
 
         # Register indices as buffers so they persist through state_dict() / load_state_dict()
@@ -183,8 +183,10 @@ class LogicLayer(torch.nn.Module):
             a, b = a.to(torch.int64), b.to(torch.int64)
             a, b = a.to(device), b.to(device)
             return a, b
-        elif connections == 'unique':
+        elif connections == 'unique-random':
             return get_unique_connections(self.in_dim, self.out_dim, device)
+        elif connections == 'unique-serial':
+            return get_unique_connections(self.in_dim, self.out_dim, device, randomise_node_sequence=True)
         else:
             raise ValueError(connections)
 
