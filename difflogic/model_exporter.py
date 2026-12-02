@@ -271,9 +271,7 @@ class LogicNetExporter:
             indices_b = cfg["indices_b"]
             gate_ops = cfg["gate_ops"]
 
-            a_sorted, b_sorted, gateops_sorted = self._sort_by_indices(indices_a, indices_b, gate_ops)
-
-            for a, b, op in zip(a_sorted, b_sorted, gateops_sorted):
+            for a, b, op in zip(indices_a, indices_b, gate_ops):
                 lines.append(f"{a}\t{b}\t{op}")
 
         return "\n".join(lines)
@@ -294,21 +292,30 @@ class LogicNetExporter:
         """
         Return a list of strings, one per LogicLayer.
 
-        Each string contains the 32-bit binary representation of the gates
-        in that layer, sorted by input indices.
+        Each string contains the binary representation of the gates in that layer.
+        
+        The number of bits for the two address fields (indices_a and indices_b)
+        is determined by log2 of the maximum number of nodes in any layer.
+        The gate operation uses 4 bits.
         """
         layers_text: List[str] = []
         logic_layers = [l for l in self.layers if l["type"] == "LogicLayer"]
+        
+        # Calculate the maximum number of nodes in any layer
+        max_nodes = 0
+        for layer in logic_layers:
+            cfg = layer["config"]
+            max_nodes = max(max_nodes, cfg["out_dim"])
+        
+        # Calculate number of bits needed for addresses (log2 of max_nodes, rounded up)
+        addr_bits = math.ceil(math.log2(max_nodes)) if max_nodes > 1 else 1
 
         for layer in logic_layers:
             cfg = layer["config"]
-            a_sorted, b_sorted, gateops_sorted = self._sort_by_indices(
-                cfg["indices_a"], cfg["indices_b"], cfg["gate_ops"]
-            )
 
             layer_lines = [
-                f"{a:014b}{b:014b}{op:04b}"
-                for a, b, op in zip(a_sorted, b_sorted, gateops_sorted)
+                f"{a:{addr_bits}b}{b:{addr_bits}b}{op:04b}"
+                for a, b, op in zip(cfg["indices_a"], cfg["indices_b"], cfg["gate_ops"])
             ]
             layers_text.append("\n".join(layer_lines))
 

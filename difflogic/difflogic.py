@@ -8,6 +8,9 @@ from .packbitstensor import PackBitsTensor
 ########################################################################################################################
 
 
+LOGIC_CONNECTION_OPTS = ['random', 'unique-random', 'unique-sorted']
+
+
 class LogicLayer(torch.nn.Module):
     """
     The core module for differentiable logic gate networks. Provides a differentiable logic gate layer.
@@ -50,7 +53,7 @@ class LogicLayer(torch.nn.Module):
         assert self.implementation in ['cuda', 'python'], self.implementation
 
         self.connections = connections
-        assert self.connections in ['random', 'unique-random', 'unique-serial'], self.connections
+        assert self.connections in LOGIC_CONNECTION_OPTS, self.connections
         indices_a, indices_b = self.get_connections(self.connections, device)
 
         # Register indices as buffers so they persist through state_dict() / load_state_dict()
@@ -185,8 +188,8 @@ class LogicLayer(torch.nn.Module):
             return a, b
         elif connections == 'unique-random':
             return get_unique_connections(self.in_dim, self.out_dim, device)
-        elif connections == 'unique-serial':
-            return get_unique_connections(self.in_dim, self.out_dim, device, randomise_node_sequence=True)
+        elif connections == 'unique-sorted':
+            return get_unique_connections(self.in_dim, self.out_dim, device, randomise_node_sequence=False)
         else:
             raise ValueError(connections)
 
